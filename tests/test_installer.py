@@ -1,0 +1,226 @@
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import installer
+
+
+def command(*arguments, cwd=None):
+    return subprocess.run([str(x) for x in arguments], cwd=cwd, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+class RepositoryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name).resolve()
+        self.remotes = self.base / 'remotes'
+        self.seed = self.base / 'seed'
+        self.remotes.mkdir()
+        command('git', 'init', '-b', 'main', self.seed)
+        command('git', 'config', 'user.name', 'Installer Tests', cwd=self.seed)
+        command('git', 'config', 'user.email', 'installer-test@example.invalid', cwd=self.seed)
+        (self.seed / 'README.md').write_text('initial\n')
+        command('git', 'add', '.', cwd=self.seed)
+        command('git', 'commit', '-m', 'initial', cwd=self.seed)
+        for name in installer.REPOSITORIES:
+            command('git', 'clone', '--bare', self.seed, self.remotes / (name + '.git'))
+        self.workspace = self.base / "workspace with spaces & team's files"
+        # Keep canonical public origin URLs, but redirect transport to local fixtures.
+        self.environ = patch.dict(os.environ, {
+            'GIT_CONFIG_COUNT': '1',
+            'GIT_CONFIG_KEY_0': 'url.' + self.remotes.as_uri() + '/.insteadOf',
+            'GIT_CONFIG_VALUE_0': 'https://github.com/LJMOO7/',
+        })
+        self.environ.start()
+        self.addCleanup(self.environ.stop)
+
+    def update_remote(self, name):
+        path = self.base / ('update-' + name)
+        command('git', 'clone', self.remotes / (name + '.git'), path)
+        command('git', 'config', 'user.name', 'Installer Tests', cwd=path)
+        command('git', 'config', 'user.email', 'installer-test@example.invalid', cwd=path)
+        (path / 'README.md').write_text('updated\n')
+        command('git', 'commit', '-am', 'remote update', cwd=path)
+        command('git', 'push', 'origin', 'main', cwd=path)
+        return command('git', 'rev-parse', 'HEAD', cwd=path)
+
+    def test_clone_then_fast_forward_all_repositories(self):
+        first = installer.synchronize(self.workspace)
+        new = self.update_remote('field-pather')
+        second = installer.synchronize(self.workspace)
+        self.assertNotEqual(first['field-pather'], new)
+        self.assertEqual(second['field-pather'], new)
+        self.assertEqual(len(second), 5)
+
+    def test_dirty_last_checkout_stops_before_updating_first_checkout(self):
+        first = installer.synchronize(self.workspace)
+        self.update_remote('2026CampClaude')
+        work = self.workspace / '1208-robot-documentation/draft.txt'
+        work.write_text('keep my work\n')
+        with self.assertRaisesRegex(installer.InstallError, 'uncommitted or untracked'):
+            installer.synchronize(self.workspace)
+        self.assertEqual(command('git', 'rev-parse', 'HEAD', cwd=self.workspace / '2026CampClaude'), first['2026CampClaude'])
+        self.assertEqual(work.read_text(), 'keep my work\n')
+
+    def test_unpublished_commits_are_not_reset(self):
+        installer.synchronize(self.workspace)
+        path = self.workspace / '2026CampClaude'
+        command('git', 'config', 'user.name', 'Installer Tests', cwd=path)
+        command('git', 'config', 'user.email', 'installer-test@example.invalid', cwd=path)
+        (path / 'README.md').write_text('unpublished\n')
+        command('git', 'commit', '-am', 'local work', cwd=path)
+        head = command('git', 'rev-parse', 'HEAD', cwd=path)
+        with self.assertRaisesRegex(installer.InstallError, 'unpublished/diverged'):
+            installer.synchronize(self.workspace)
+        self.assertEqual(command('git', 'rev-parse', 'HEAD', cwd=path), head)
+
+    def test_wrong_branch_is_not_switched(self):
+        installer.synchronize(self.workspace)
+        path = self.workspace / 'field-pather'
+        command('git', 'switch', '-c', 'my-work', cwd=path)
+        with self.assertRaisesRegex(installer.InstallError, 'not on main'):
+            installer.synchronize(self.workspace)
+        self.assertEqual(command('git', 'branch', '--show-current', cwd=path), 'my-work')
+
+    def test_non_repository_and_wrong_origin_are_preserved(self):
+        path = self.workspace / '2026CampClaude'
+        path.mkdir(parents=True)
+        (path / 'personal.txt').write_text('keep')
+        with self.assertRaisesRegex(installer.InstallError, 'not a Git checkout'):
+            installer.synchronize(self.workspace)
+        self.assertEqual((path / 'personal.txt').read_text(), 'keep')
+        (path / 'personal.txt').unlink()
+        path.rmdir()
+        installer.synchronize(self.workspace)
+        command('git', 'remote', 'set-url', 'origin', 'https://github.com/someone/other.git', cwd=path)
+        with self.assertRaisesRegex(installer.InstallError, 'not the expected'):
+            installer.synchronize(self.workspace)
+
+    def test_nested_workspace_rejected(self):
+        with self.assertRaisesRegex(installer.InstallError, 'outside existing Git checkouts'):
+            installer.synchronize(self.seed / 'nested')
+
+
+class SafetyAndLauncherTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def test_zip_traversal_and_symbolic_links_rejected(self):
+        for name in ('../outside', '..\\outside'):
+            path = self.root / 'bad.zip'
+            with zipfile.ZipFile(path, 'w') as z:
+                z.writestr(name, 'outside')
+            with self.assertRaises(installer.InstallError):
+                installer.safe_extract(path, self.root / 'extract')
+        self.assertFalse((self.root / 'outside').exists())
+        with zipfile.ZipFile(path, 'w') as z:
+            entry = zipfile.ZipInfo('symlink')
+            entry.external_attr = 0o120777 << 16
+            z.writestr(entry, '/outside')
+        with self.assertRaisesRegex(installer.InstallError, 'symbolic link'):
+            installer.safe_extract(path, self.root / 'extract')
+
+    def test_tar_escaping_link_rejected(self):
+        path = self.root / 'bad.tar.gz'
+        with tarfile.open(path, 'w:gz') as source:
+            entry = tarfile.TarInfo('escape')
+            entry.type = tarfile.SYMTYPE
+            entry.linkname = '../../outside'
+            source.addfile(entry)
+        with self.assertRaises(installer.InstallError):
+            installer.safe_extract(path, self.root / 'extract')
+
+    def test_bad_download_does_not_replace_old_file(self):
+        target = self.root / 'jdk.zip'
+        target.write_bytes(b'old file')
+        wanted = hashlib.sha256(b'good new file').hexdigest()
+        with patch('urllib.request.urlopen', return_value=io.BytesIO(b'corrupt')):
+            with self.assertRaisesRegex(installer.InstallError, 'Checksum'):
+                installer.download('https://example.invalid/jdk', target, wanted)
+        self.assertEqual(target.read_bytes(), b'old file')
+        self.assertFalse(target.with_name('jdk.zip.part').exists())
+
+    def test_verified_download_is_reused_without_network(self):
+        target = self.root / 'jdk.zip'
+        target.write_bytes(b'verified')
+        with patch('urllib.request.urlopen') as network:
+            installer.download('https://example.invalid/jdk', target, hashlib.sha256(b'verified').hexdigest())
+            network.assert_not_called()
+
+    def test_java_version_is_checked_not_assumed(self):
+        home = self.root / 'jdk'
+        (home / 'bin').mkdir(parents=True)
+        (home / 'bin' / ('java.exe' if os.name == 'nt' else 'java')).touch()
+        with patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0, '', 'openjdk version "17.0.17"')):
+            self.assertTrue(installer.java17(home))
+        with patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0, '', 'openjdk version "25.0.1"')):
+            self.assertFalse(installer.java17(home))
+        with patch('installer.java17', return_value=False):
+            with self.assertRaisesRegex(installer.InstallError, 'Java 17'):
+                installer.find_java(self.root, requested=home)
+
+    def test_portable_jdk_is_extracted_and_selected_when_no_java17_exists(self):
+        state = self.root / 'state'
+        state.mkdir()
+        package = self.root / 'fixture.zip'
+        with zipfile.ZipFile(package, 'w') as output:
+            output.writestr('jdk-17/release', 'JAVA_VERSION="17.0.17"')
+        metadata = [{'binary': {'package': {'name': 'jdk.zip', 'link': 'https://example.invalid/jdk.zip', 'checksum': 'fixture'}}}]
+
+        def supply_download(_url, target, _checksum):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(package.read_bytes())
+
+        def is_downloaded_java(home):
+            return 'jdk-stage-' in str(home) and (Path(home) / 'release').is_file()
+
+        with patch('sys.platform', 'win32'), patch('shutil.which', return_value=None), \
+             patch('installer.java17', side_effect=is_downloaded_java), \
+             patch('installer.download', side_effect=supply_download), \
+             patch('urllib.request.urlopen', return_value=io.BytesIO(json.dumps(metadata).encode())):
+            home = installer.find_java(state)
+        self.assertEqual(home, state / 'jdk/jdk-17')
+        self.assertTrue((home / 'release').is_file())
+
+    def test_windows_launchers_quote_paths_and_use_utf8_bom(self):
+        workspace = self.root / "team's workspace & robot"
+        workspace.mkdir()
+        with patch('sys.platform', 'win32'):
+            installer.launchers(workspace, workspace / 'jdk', workspace / 'Bridge.exe')
+        text = (workspace / 'Start-Simulator.ps1').read_text(encoding='utf-8-sig')
+        self.assertIn("team''s workspace & robot", text)
+        self.assertTrue((workspace / 'Start-Simulator.ps1').read_bytes().startswith(b'\xef\xbb\xbf'))
+        self.assertNotIn(b'\r\r\n', (workspace / 'Start-Simulator.cmd').read_bytes())
+
+    def test_mac_launchers_are_syntactically_valid_with_quoted_paths(self):
+        if os.name == 'nt':
+            self.skipTest('Bash syntax is checked on macOS')
+        workspace = self.root / "team's workspace & robot"
+        workspace.mkdir()
+        with patch('sys.platform', 'darwin'):
+            installer.launchers(workspace, workspace / 'jdk')
+        for path in workspace.glob('*.command'):
+            command('bash', '-n', path)
+            self.assertTrue(os.access(path, os.X_OK))
+
+    def test_sync_only_never_installs_a_jdk_or_bridge(self):
+        with patch('installer.synchronize', return_value={}), patch('installer.find_java') as java, patch('installer.install_bridge') as bridge:
+            self.assertEqual(installer.main(['--workspace', str(self.root), '--sync-only']), 0)
+            java.assert_not_called()
+            bridge.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()

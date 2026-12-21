@@ -1,0 +1,378 @@
+#!/usr/bin/env python3
+"""Install/update the Java robot workspace and its separately maintained companion tools."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shlex
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.request
+import zipfile
+
+OWNER = 'LJMOO7'
+REPOSITORIES = ('2026CampClaude', 'field-pather', 'sim-controller-bridge',
+                'robot-sim-tools', '1208-robot-documentation')
+HERE = Path(__file__).resolve().parent
+
+
+class InstallError(RuntimeError):
+    pass
+
+
+def run(command, cwd=None, env=None, capture=False, timeout=600):
+    command = [str(x) for x in command]
+    if not capture:
+        print('> ' + ' '.join(shlex.quote(x) for x in command), flush=True)
+    try:
+        result = subprocess.run(command, cwd=cwd, env=env, text=True,
+                                stdout=subprocess.PIPE if capture else None,
+                                stderr=subprocess.PIPE if capture else None, timeout=timeout,
+                                encoding="utf-8", errors="replace")
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise InstallError(f'Could not run {command[0]}: {exc}') from exc
+    if result.returncode:
+        detail = (result.stderr or result.stdout or '').strip() if capture else ''
+        raise InstallError(f'{command[0]} exited with code {result.returncode}. {detail}')
+    return result.stdout.strip() if capture else ''
+
+
+def git(path, *arguments):
+    env = dict(os.environ, GIT_TERMINAL_PROMPT='0')
+    return run(['git', '-C', path, *arguments], env=env, capture=True, timeout=180)
+
+
+def origin_matches(url, name):
+    allowed = {f'https://github.com/{OWNER}/{name}', f'git@github.com:{OWNER}/{name}',
+               f'ssh://git@github.com/{OWNER}/{name}'}
+    url = url.strip().rstrip('/')
+    if url.lower().endswith('.git'):
+        url = url[:-4]
+    return url.lower() in {value.lower() for value in allowed}
+
+
+def preflight_repository(path, name):
+    if not path.exists():
+        return
+    if path.is_symlink() or not path.is_dir():
+        raise InstallError(f'{path} is not a normal checkout directory; leave it intact and choose another workspace.')
+    try:
+        top = Path(git(path, 'rev-parse', '--show-toplevel')).resolve()
+    except InstallError as exc:
+        raise InstallError(f'{path} already exists but is not a Git checkout. Nothing was overwritten.') from exc
+    if top != path.resolve() or not origin_matches(git(path, 'config', '--get', 'remote.origin.url'), name):
+        raise InstallError(f'{path} is not the expected {OWNER}/{name} checkout. Nothing was overwritten.')
+    if git(path, 'status', '--porcelain'):
+        raise InstallError(f'{path} has uncommitted or untracked work. Commit/stash/move it, then rerun; the installer never discards it.')
+    if git(path, 'branch', '--show-current') != 'main':
+        raise InstallError(f'{path} is not on main. Switch it yourself or choose another workspace.')
+
+
+def synchronize(workspace):
+    workspace.mkdir(parents=True, exist_ok=True)
+    try:
+        git(workspace, 'rev-parse', '--show-toplevel')
+    except InstallError:
+        pass
+    else:
+        raise InstallError('Choose a workspace outside existing Git checkouts, for example ~/Github.')
+    # Check all existing worktrees before changing any of them.
+    for name in REPOSITORIES:
+        preflight_repository(workspace / name, name)
+    for name in REPOSITORIES:
+        destination = workspace / name
+        url = f'https://github.com/{OWNER}/{name}.git'
+        if not destination.exists():
+            stage = Path(tempfile.mkdtemp(prefix=f'.{name}-clone-', dir=workspace))
+            try:
+                run(['git', 'clone', '--branch', 'main', '--single-branch', url, stage], timeout=180)
+                stage.rename(destination)
+            finally:
+                if stage.exists():
+                    shutil.rmtree(stage)
+        else:
+            print(f'Fetching {name}...', flush=True)
+            git(destination, 'fetch', 'origin', 'main')
+    # Refuse unpublished or diverged commits before fast-forwarding any checkout.
+    for name in REPOSITORIES:
+        destination = workspace / name
+        ahead = int(git(destination, 'rev-list', '--count', 'origin/main..HEAD'))
+        if ahead:
+            raise InstallError(f'{destination} has {ahead} unpublished/diverged commit(s). Resolve them yourself; no reset or merge was attempted.')
+    revisions = {}
+    for name in REPOSITORIES:
+        destination = workspace / name
+        git(destination, 'merge', '--ff-only', 'origin/main')
+        revisions[name] = git(destination, 'rev-parse', 'HEAD')
+        print(f'{name}: {revisions[name][:12]}', flush=True)
+    return revisions
+
+
+def digest(path):
+    value = hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            value.update(block)
+    return value.hexdigest()
+
+
+def download(url, target, expected=None):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if expected and target.is_file() and digest(target) == expected.lower():
+        return
+    temporary = target.with_name(target.name + '.part')
+    try:
+        print(f'Downloading {target.name}...', flush=True)
+        request = urllib.request.Request(url, headers={'User-Agent': '2026CampClaude-installer'})
+        with urllib.request.urlopen(request, timeout=30) as response, temporary.open('wb') as output:
+            shutil.copyfileobj(response, output)
+        if expected and digest(temporary) != expected.lower():
+            raise InstallError(f'Checksum verification failed for {target.name}; it was not installed.')
+        temporary.replace(target)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+
+def safe_extract(archive, destination):
+    destination.mkdir(parents=True, exist_ok=True)
+    base = destination.resolve()
+
+    def inside(name):
+        candidate = (base / name.replace('\\', '/')).resolve()
+        if candidate != base and base not in candidate.parents:
+            raise InstallError(f'Unsafe archive path: {name}')
+
+    if zipfile.is_zipfile(archive):
+        with zipfile.ZipFile(archive) as source:
+            for entry in source.infolist():
+                inside(entry.filename)
+                if stat.S_ISLNK(entry.external_attr >> 16):
+                    raise InstallError('Unexpected symbolic link in ZIP archive.')
+            source.extractall(destination)
+    else:
+        with tarfile.open(archive) as source:
+            for entry in source.getmembers():
+                inside(entry.name)
+                if entry.isdev() or entry.isfifo():
+                    raise InstallError('Unexpected device in JDK archive.')
+                if entry.issym():
+                    inside(str(Path(entry.name).parent / entry.linkname))
+                elif entry.islnk():
+                    inside(entry.linkname)
+            # Paths and links are checked above, including on older Python versions.
+            source.extractall(destination, **({'filter': 'data'} if sys.version_info >= (3, 12) else {}))
+
+
+def java17(home):
+    home = Path(home)
+    executable = home / 'bin' / ('java.exe' if os.name == 'nt' else 'java')
+    if not executable.is_file():
+        return False
+    try:
+        result = subprocess.run([str(executable), '-version'], capture_output=True, text=True, timeout=15)
+        return result.returncode == 0 and bool(re.search(r'version "17(?:[.\"])', result.stderr + result.stdout))
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def find_java(state, requested=None, allow_download=True):
+    candidates = [requested] if requested else []
+    if not requested:
+        candidates += [os.environ.get('JAVA_HOME'), Path.home() / 'wpilib/2026/jdk',
+                       Path(os.environ.get('PUBLIC', 'C:/Users/Public')) / 'wpilib/2026/jdk']
+        if sys.platform == 'darwin':
+            result = subprocess.run(['/usr/libexec/java_home', '-v', '17'], capture_output=True, text=True)
+            if result.returncode == 0:
+                candidates.append(result.stdout.strip())
+        executable = shutil.which('java')
+        if executable:
+            result = subprocess.run([executable, '-XshowSettings:properties', '-version'], capture_output=True, text=True)
+            match = re.search(r'^\s*java.home = (.+)$', result.stderr + result.stdout, re.MULTILINE)
+            if match:
+                candidates.append(match.group(1).strip())
+        candidates += list((state / 'jdk').glob('**/release')) if (state / 'jdk').exists() else []
+    for candidate in candidates:
+        if candidate:
+            candidate = Path(candidate).expanduser()
+            if candidate.name == 'release':
+                candidate = candidate.parent
+            if java17(candidate):
+                return candidate.resolve()
+    if requested or not allow_download:
+        raise InstallError('Java 17 was not found. Install WPILib 2026 or pass --java-home /path/to/jdk17.')
+    system = {'darwin': 'mac', 'win32': 'windows'}.get(sys.platform)
+    if not system:
+        raise InstallError('Automatic JDK installation is supported on macOS and Windows only.')
+    architecture = 'aarch64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x64'
+    if system == 'windows':
+        architecture = 'x64'  # Match WPILib's desktop JNI and the Windows bridge.
+    url = f'https://api.adoptium.net/v3/assets/latest/17/hotspot?architecture={architecture}&image_type=jdk&os={system}&vendor=eclipse'
+    with urllib.request.urlopen(url, timeout=30) as response:
+        assets = json.load(response)
+    if not assets:
+        raise InstallError('No compatible Java 17 download found. Install WPILib 2026 and rerun.')
+    package = assets[0]['binary']['package']
+    archive = state / 'downloads' / Path(package['name']).name
+    download(package['link'], archive, package['checksum'])
+    stage = Path(tempfile.mkdtemp(prefix='jdk-stage-', dir=state))
+    try:
+        safe_extract(archive, stage)
+        homes = [p.parent for p in stage.glob('**/release') if java17(p.parent)]
+        if len(homes) != 1:
+            raise InstallError('Downloaded archive did not contain one usable Java 17 JDK.')
+        relative = homes[0].relative_to(stage)
+        target = state / 'jdk'
+        if target.exists():
+            shutil.rmtree(target)
+        stage.rename(target)
+        return target / relative
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage)
+
+
+def close_mac_bridge(application):
+    binary = application / 'Contents/MacOS/SimControllerBridge'
+    result = subprocess.run(['pgrep', '-f', '^' + re.escape(str(binary)) + r'($| )'], capture_output=True, text=True)
+    for value in result.stdout.split():
+        print('Closing the installed controller bridge before updating it...', flush=True)
+        try:
+            os.kill(int(value), signal.SIGTERM)
+        except ProcessLookupError:
+            continue
+    for _ in range(50):
+        if subprocess.run(['pgrep', '-f', '^' + re.escape(str(binary)) + r'($| )'], stdout=subprocess.DEVNULL).returncode:
+            return
+        time.sleep(.1)
+    raise InstallError('Quit Sim Controller Bridge and rerun; the installed app was not replaced.')
+
+
+def install_bridge(workspace, state, applications=None):
+    bridge = workspace / 'sim-controller-bridge'
+    if sys.platform == 'darwin':
+        if not shutil.which('swiftc'):
+            raise InstallError('Install Xcode Command Line Tools (xcode-select --install), then rerun.')
+        run(['bash', bridge / 'macos/build-app.sh', '--no-install'], cwd=bridge)
+        built = bridge / 'macos/build/Sim Controller Bridge.app'
+        parent = Path(applications).expanduser().resolve() if applications else (
+            Path('/Applications') if Path('/Applications/Sim Controller Bridge.app').exists()
+            and os.access('/Applications', os.W_OK) else Path.home() / 'Applications')
+        parent.mkdir(parents=True, exist_ok=True)
+        destination = parent / built.name
+        close_mac_bridge(destination)
+        stage = parent / '.SimControllerBridge-installing.app'
+        backup = parent / '.SimControllerBridge-previous.app'
+        if stage.exists() or backup.exists():
+            raise InstallError(f'An earlier bridge install is unfinished in {parent}; inspect its staging/backup before rerunning.')
+        shutil.copytree(built, stage)
+        try:
+            if destination.exists():
+                destination.rename(backup)
+            try:
+                stage.rename(destination)
+            except OSError:
+                if backup.exists():
+                    backup.rename(destination)
+                raise
+            if backup.exists():
+                shutil.rmtree(backup)
+        finally:
+            if stage.exists():
+                shutil.rmtree(stage)
+        print('Bridge installed. Re-grant Accessibility and Input Monitoring if macOS asks.', flush=True)
+        return destination
+    destination = Path(applications).expanduser().resolve() if applications else Path(os.environ['LOCALAPPDATA']) / 'Programs/Sim Controller Bridge'
+    run(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', HERE / 'windows-bridge.ps1',
+         '-SourceRoot', bridge, '-Destination', destination, '-Cache', state / 'downloads'], timeout=600)
+    return destination / 'SimControllerBridge.exe'
+
+
+def launchers(workspace, java, bridge=None):
+    robot = workspace / '2026CampClaude'
+    tools = workspace / 'robot-sim-tools'
+    guide = workspace / '1208-robot-documentation/index.html'
+    if sys.platform == 'darwin':
+        files = {
+            'Start-Simulator.command': f'export JAVA_HOME={shlex.quote(str(java))}\ncd {shlex.quote(str(robot))}\nexec ./gradlew simulateJava\n',
+            'Start-Scenario-Report.command': f'exec {shlex.quote(sys.executable)} {shlex.quote(str(tools / "scenario-report/serve.py"))} {shlex.quote(str(robot))}\n',
+            'Open-Team-Guide.command': f'exec open {shlex.quote(str(guide))}\n',
+        }
+        if bridge:
+            files['Open-Controller-Bridge.command'] = f'exec open {shlex.quote(str(bridge))}\n'
+        for name, text in files.items():
+            path = workspace / name
+            path.write_text('#!/bin/bash\nset -euo pipefail\n' + text)
+            path.chmod(0o755)
+    else:
+        quote = lambda value: "'" + str(value).replace("'", "''") + "'"
+        files = {
+            'Start-Simulator': f'$env:JAVA_HOME = {quote(java)}\nSet-Location -LiteralPath {quote(robot)}\n& {quote(java / "bin/java.exe")} -Xmx64m -Xms64m -classpath {quote(robot / "gradle/wrapper/gradle-wrapper.jar")} org.gradle.wrapper.GradleWrapperMain simulateJava\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\n',
+            'Start-Scenario-Report': f'& {quote(sys.executable)} {quote(tools / "scenario-report/serve.py")} {quote(robot)}\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\n',
+            'Open-Team-Guide': f'Start-Process {quote(guide)}\n',
+        }
+        if bridge:
+            files['Open-Controller-Bridge'] = f'Start-Process {quote(bridge)}\n'
+        for name, text in files.items():
+            (workspace / (name + '.ps1')).write_text("$ErrorActionPreference = 'Stop'\n" + text, encoding='utf-8-sig')
+            (workspace / (name + '.cmd')).write_bytes(('@echo off\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0' + name + '.ps1"\r\nif errorlevel 1 pause\r\n').encode('ascii'))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--workspace', type=Path, default=Path.home() / 'Github')
+    parser.add_argument('--sync-only', action='store_true', help='Fetch/update repositories without building/installing apps.')
+    parser.add_argument('--skip-bridge', action='store_true', help='Keep the existing bridge installation.')
+    parser.add_argument('--skip-build', action='store_true', help='Fetch page assets but skip the Java build/tests.')
+    parser.add_argument('--java-home', type=Path)
+    parser.add_argument('--no-jdk-download', action='store_true')
+    parser.add_argument('--applications-dir', type=Path, help='Override the bridge installation directory.')
+    options = parser.parse_args(argv)
+    if not shutil.which('git'):
+        raise InstallError('Git was not found. Run the platform launcher to set up prerequisites first.')
+    if not options.sync_only and sys.platform not in ('darwin', 'win32'):
+        raise InstallError('Full installation supports macOS and Windows; --sync-only is also available elsewhere.')
+    workspace = options.workspace.expanduser().resolve()
+    revisions = synchronize(workspace)
+    if options.sync_only:
+        print('Repositories are current. No apps were built or installed.')
+        return 0
+    state = workspace / '.2026campclaude'
+    state.mkdir(exist_ok=True)
+    java = find_java(state, options.java_home, not options.no_jdk_download)
+    print(f'Using Java 17: {java}', flush=True)
+    env = dict(os.environ, JAVA_HOME=str(java))
+    robot = workspace / '2026CampClaude'
+    # Run the standard wrapper directly through Java: no cmd.exe quoting issues for
+    # workspace paths containing spaces, ampersands or percent characters.
+    command = [java / 'bin' / ('java.exe' if os.name == 'nt' else 'java'),
+               '-Xmx64m', '-Xms64m', '-classpath', robot / 'gradle/wrapper/gradle-wrapper.jar',
+               'org.gradle.wrapper.GradleWrapperMain']
+    run(command + ([] if options.skip_build else ['build']) + ['fetchFieldPather', '--console=plain'], cwd=robot, env=env, timeout=1200)
+    bridge = None if options.skip_bridge else install_bridge(workspace, state, options.applications_dir)
+    launchers(workspace, java, bridge)
+    (state / 'installed.json').write_text(json.dumps({'repositories': revisions, 'java_home': str(java),
+                                                    'bridge': str(bridge) if bridge else None}, indent=2) + '\n')
+    print(f'\nInstalled in {workspace}. Use Start-Simulator and then Open-Controller-Bridge.')
+    print('In the simulator GUI select DS > Turn off DS; then enable from the bridge when ready.')
+    print('Field Pather: http://localhost:5800/pather.html | Reports: http://localhost:8765/ (start its launcher).')
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (InstallError, OSError, ValueError, KeyboardInterrupt) as error:
+        print(f'INSTALLATION STOPPED: {error}', file=sys.stderr)
+        sys.exit(1)

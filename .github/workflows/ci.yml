@@ -1,0 +1,42 @@
+name: Installer CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  install-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Installer safety and update tests
+        run: python -m unittest discover -s tests -v
+      - name: Fetch all five real companion repositories
+        run: python installer.py --sync-only --workspace "${{ runner.temp }}/FRC Installer Smoke"
+      - name: Check macOS launcher syntax and build the bridge
+        if: runner.os == 'macOS'
+        run: |
+          bash -n Install.command
+          bash "${{ runner.temp }}/FRC Installer Smoke/sim-controller-bridge/macos/build-app.sh" --no-install
+      - name: Check Windows bootstrap
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./Install.ps1 --help
+      - name: Build and install Windows bridge natively
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          ./windows-bridge.ps1 -SourceRoot "${{ runner.temp }}/FRC Installer Smoke/sim-controller-bridge" -Destination "${{ runner.temp }}/Installed Bridge" -Cache "${{ runner.temp }}/Bridge Downloads"
+          if (!(Test-Path -LiteralPath "${{ runner.temp }}/Installed Bridge/SimControllerBridge.exe")) { throw 'Bridge exe is missing' }
+          if (!(Test-Path -LiteralPath "${{ runner.temp }}/Installed Bridge/SDL2.dll")) { throw 'SDL2 is missing' }
+          if (!(Test-Path -LiteralPath "${{ runner.temp }}/Installed Bridge/Nefarius.ViGEm.Client.dll")) { throw 'ViGEm client is missing' }
