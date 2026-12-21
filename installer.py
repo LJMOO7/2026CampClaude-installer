@@ -33,10 +33,20 @@ class InstallError(RuntimeError):
     pass
 
 
+def say(message, file=None):
+    stream = file if file is not None else sys.stdout
+    encoding = getattr(stream, 'encoding', None)
+    if encoding:
+        # Windows redirected consoles can still use cp1252. Escape display-only
+        # characters there; keep real filesystem and Git arguments as Unicode.
+        message = str(message).encode(encoding, errors='backslashreplace').decode(encoding)
+    print(message, file=stream, flush=True)
+
+
 def run(command, cwd=None, env=None, capture=False, timeout=600):
     command = [str(x) for x in command]
     if not capture:
-        print('> ' + ' '.join(shlex.quote(x) for x in command), flush=True)
+        say('> ' + ' '.join(shlex.quote(x) for x in command))
     try:
         result = subprocess.run(command, cwd=cwd, env=env, text=True,
                                 stdout=subprocess.PIPE if capture else None,
@@ -104,7 +114,7 @@ def synchronize(workspace):
                 if stage.exists():
                     shutil.rmtree(stage)
         else:
-            print(f'Fetching {name}...', flush=True)
+            say(f'Fetching {name}...')
             git(destination, 'fetch', 'origin', 'main')
     # Refuse unpublished or diverged commits before fast-forwarding any checkout.
     for name in REPOSITORIES:
@@ -117,7 +127,7 @@ def synchronize(workspace):
         destination = workspace / name
         git(destination, 'merge', '--ff-only', 'origin/main')
         revisions[name] = git(destination, 'rev-parse', 'HEAD')
-        print(f'{name}: {revisions[name][:12]}', flush=True)
+        say(f'{name}: {revisions[name][:12]}')
     return revisions
 
 
@@ -147,7 +157,7 @@ def download(url, target, expected=None):
         return
     temporary = target.with_name(target.name + '.part')
     try:
-        print(f'Downloading {target.name}...', flush=True)
+        say(f'Downloading {target.name}...')
         request = urllib.request.Request(url, headers={'User-Agent': '2026CampClaude-installer'})
         with http_open(request) as response, temporary.open('wb') as output:
             shutil.copyfileobj(response, output)
@@ -213,7 +223,7 @@ def jdk_package(system, architecture):
     except (OSError, ValueError, KeyError, IndexError, TypeError) as error:
         if isinstance(error, urllib.error.HTTPError):
             error.close()
-        print('JDK API unavailable; trying Adoptium’s official GitHub release...', flush=True)
+        say('JDK API unavailable; trying Adoptium’s official GitHub release...')
     with http_open('https://api.github.com/repos/adoptium/temurin17-binaries/releases/latest') as response:
         release = json.load(response)
     suffix = '.zip' if system == 'windows' else '.tar.gz'
@@ -293,7 +303,7 @@ def close_mac_bridge(application):
     binary = application / 'Contents/MacOS/SimControllerBridge'
     result = subprocess.run(['pgrep', '-f', '^' + re.escape(str(binary)) + r'($| )'], capture_output=True, text=True)
     for value in result.stdout.split():
-        print('Closing the installed controller bridge before updating it...', flush=True)
+        say('Closing the installed controller bridge before updating it...')
         try:
             os.kill(int(value), signal.SIGTERM)
         except ProcessLookupError:
@@ -322,7 +332,7 @@ def install_bridge(workspace, state, applications=None):
         if destination.is_symlink() or (destination.exists() and not destination.is_dir()):
             raise InstallError(f'{destination} is not a normal app bundle; choose another application directory.')
         if same_bundle(built, destination):
-            print('The installed bridge already matches this build; keeping its running instance and permissions.', flush=True)
+            say('The installed bridge already matches this build; keeping its running instance and permissions.')
             return destination
         close_mac_bridge(destination)
         stage = parent / '.SimControllerBridge-installing.app'
@@ -352,8 +362,8 @@ def install_bridge(workspace, state, applications=None):
                     subprocess.run(['tccutil', 'reset', service, 'org.simcontrollerbridge.app'],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
                 except (OSError, subprocess.TimeoutExpired):
-                    print('Re-grant bridge permissions in System Settings > Privacy & Security.', flush=True)
-        print('Bridge installed. Re-grant Accessibility and Input Monitoring if macOS asks.', flush=True)
+                    say('Re-grant bridge permissions in System Settings > Privacy & Security.')
+        say('Bridge installed. Re-grant Accessibility and Input Monitoring if macOS asks.')
         return destination
     destination = Path(applications).expanduser().resolve() if applications else Path(os.environ['LOCALAPPDATA']) / 'Programs/Sim Controller Bridge'
     run(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', HERE / 'windows-bridge.ps1',
@@ -408,12 +418,12 @@ def main(argv=None):
     workspace = options.workspace.expanduser().resolve()
     revisions = synchronize(workspace)
     if options.sync_only:
-        print('Repositories are current. No apps were built or installed.')
+        say('Repositories are current. No apps were built or installed.')
         return 0
     state = workspace / '.2026campclaude'
     state.mkdir(exist_ok=True)
     java = find_java(state, options.java_home, not options.no_jdk_download)
-    print(f'Using Java 17: {java}', flush=True)
+    say(f'Using Java 17: {java}')
     env = dict(os.environ, JAVA_HOME=str(java))
     robot = workspace / '2026CampClaude'
     # Run the standard wrapper directly through Java: no cmd.exe quoting issues for
@@ -426,9 +436,9 @@ def main(argv=None):
     launchers(workspace, java, bridge)
     (state / 'installed.json').write_text(json.dumps({'repositories': revisions, 'java_home': str(java),
                                                     'bridge': str(bridge) if bridge else None}, indent=2) + '\n')
-    print(f'\nInstalled in {workspace}. Use Start-Simulator and then Open-Controller-Bridge.')
-    print('In the simulator GUI select DS > Turn off DS; then enable from the bridge when ready.')
-    print('Field Pather: http://localhost:5800/pather.html | Reports: http://localhost:8765/ (start its launcher).')
+    say(f'\nInstalled in {workspace}. Use Start-Simulator and then Open-Controller-Bridge.')
+    say('In the simulator GUI select DS > Turn off DS; then enable from the bridge when ready.')
+    say('Field Pather: http://localhost:5800/pather.html | Reports: http://localhost:8765/ (start its launcher).')
     return 0
 
 
@@ -436,5 +446,5 @@ if __name__ == '__main__':
     try:
         sys.exit(main())
     except (InstallError, OSError, ValueError, KeyboardInterrupt) as error:
-        print(f'INSTALLATION STOPPED: {error}', file=sys.stderr)
+        say(f'INSTALLATION STOPPED: {error}', file=sys.stderr)
         sys.exit(1)

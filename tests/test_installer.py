@@ -228,6 +228,12 @@ class SafetyAndLauncherTests(unittest.TestCase):
         self.assertEqual(home, state / 'jdk/jdk-17')
         self.assertTrue((home / 'release').is_file())
 
+    def test_unicode_paths_can_be_logged_to_legacy_windows_consoles(self):
+        binary = io.BytesIO()
+        stream = io.TextIOWrapper(binary, encoding='cp1252', errors='strict')
+        installer.say('workspace 測試 & files', file=stream)
+        self.assertIn('workspace \\u6e2c\\u8a66 & files', binary.getvalue().decode('cp1252'))
+
     def test_windows_launchers_quote_paths_and_use_utf8_bom(self):
         workspace = self.root / "team's workspace & robot"
         workspace.mkdir()
