@@ -36,7 +36,7 @@ class RepositoryTests(unittest.TestCase):
         command('git', 'commit', '-m', 'initial', cwd=self.seed)
         for name in installer.REPOSITORIES:
             command('git', 'clone', '--bare', self.seed, self.remotes / (name + '.git'))
-        self.workspace = self.base / "workspace with spaces & team's files"
+        self.workspace = self.base / "workspace with spaces & team's files 測試"
         # Keep canonical public origin URLs, but redirect transport to local fixtures.
         self.environ = patch.dict(os.environ, {
             'GIT_CONFIG_COUNT': '1',
@@ -143,6 +143,17 @@ class SafetyAndLauncherTests(unittest.TestCase):
             source.addfile(entry)
         with self.assertRaises(installer.InstallError):
             installer.safe_extract(path, self.root / 'extract')
+
+    def test_unchanged_app_bundle_is_detected_without_replacing_it(self):
+        built = self.root / 'Built.app'
+        installed = self.root / 'Installed.app'
+        built.mkdir()
+        installed.mkdir()
+        (built / 'app').write_bytes(b'same executable')
+        (installed / 'app').write_bytes(b'same executable')
+        self.assertTrue(installer.same_bundle(built, installed))
+        (installed / 'app').write_bytes(b'changed executable')
+        self.assertFalse(installer.same_bundle(built, installed))
 
     def test_bad_download_does_not_replace_old_file(self):
         target = self.root / 'jdk.zip'

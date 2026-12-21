@@ -52,7 +52,7 @@ def run(command, cwd=None, env=None, capture=False, timeout=600):
 
 def git(path, *arguments):
     env = dict(os.environ, GIT_TERMINAL_PROMPT='0')
-    return run(['git', '-C', path, *arguments], env=env, capture=True, timeout=180)
+    return run(['git', '-c', 'core.quotePath=false', '-C', path, *arguments], env=env, capture=True, timeout=180)
 
 
 def origin_matches(url, name):
@@ -210,7 +210,9 @@ def jdk_package(system, architecture):
         if not re.fullmatch(r'[0-9a-fA-F]{64}', package['checksum']):
             raise ValueError('Invalid JDK checksum metadata')
         return package
-    except (OSError, ValueError, KeyError, IndexError, TypeError):
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as error:
+        if isinstance(error, urllib.error.HTTPError):
+            error.close()
         print('JDK API unavailable; trying Adoptium’s official GitHub release...', flush=True)
     with http_open('https://api.github.com/repos/adoptium/temurin17-binaries/releases/latest') as response:
         release = json.load(response)
@@ -279,6 +281,14 @@ def find_java(state, requested=None, allow_download=True):
             shutil.rmtree(stage)
 
 
+def same_bundle(left, right):
+    if not right.is_dir() or right.is_symlink():
+        return False
+    def contents(directory):
+        return {p.relative_to(directory): digest(p) for p in directory.rglob('*') if p.is_file()}
+    return contents(left) == contents(right)
+
+
 def close_mac_bridge(application):
     binary = application / 'Contents/MacOS/SimControllerBridge'
     result = subprocess.run(['pgrep', '-f', '^' + re.escape(str(binary)) + r'($| )'], capture_output=True, text=True)
@@ -302,11 +312,18 @@ def install_bridge(workspace, state, applications=None):
             raise InstallError('Install Xcode Command Line Tools (xcode-select --install), then rerun.')
         run(['bash', bridge / 'macos/build-app.sh', '--no-install'], cwd=bridge)
         built = bridge / 'macos/build/Sim Controller Bridge.app'
+        if not (built / 'Contents/MacOS/SimControllerBridge').is_file():
+            raise InstallError('The bridge build did not produce the expected macOS app.')
         parent = Path(applications).expanduser().resolve() if applications else (
             Path('/Applications') if Path('/Applications/Sim Controller Bridge.app').exists()
             and os.access('/Applications', os.W_OK) else Path.home() / 'Applications')
         parent.mkdir(parents=True, exist_ok=True)
         destination = parent / built.name
+        if destination.is_symlink() or (destination.exists() and not destination.is_dir()):
+            raise InstallError(f'{destination} is not a normal app bundle; choose another application directory.')
+        if same_bundle(built, destination):
+            print('The installed bridge already matches this build; keeping its running instance and permissions.', flush=True)
+            return destination
         close_mac_bridge(destination)
         stage = parent / '.SimControllerBridge-installing.app'
         backup = parent / '.SimControllerBridge-previous.app'
@@ -327,6 +344,15 @@ def install_bridge(workspace, state, applications=None):
         finally:
             if stage.exists():
                 shutil.rmtree(stage)
+        if applications is None:
+            # A changed ad-hoc signature can leave old TCC switches enabled but ineffective.
+            # Custom test destinations deliberately leave the user's privacy settings alone.
+            for service in ('Accessibility', 'ListenEvent'):
+                try:
+                    subprocess.run(['tccutil', 'reset', service, 'org.simcontrollerbridge.app'],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+                except (OSError, subprocess.TimeoutExpired):
+                    print('Re-grant bridge permissions in System Settings > Privacy & Security.', flush=True)
         print('Bridge installed. Re-grant Accessibility and Input Monitoring if macOS asks.', flush=True)
         return destination
     destination = Path(applications).expanduser().resolve() if applications else Path(os.environ['LOCALAPPDATA']) / 'Programs/Sim Controller Bridge'
@@ -361,7 +387,7 @@ def launchers(workspace, java, bridge=None):
         if bridge:
             files['Open-Controller-Bridge'] = f'Start-Process {quote(bridge)}\n'
         for name, text in files.items():
-            (workspace / (name + '.ps1')).write_text("$ErrorActionPreference = 'Stop'\n" + text, encoding='utf-8-sig')
+            (workspace / (name + '.ps1')).write_text("$ErrorActionPreference = 'Stop'\n$env:PYTHONUTF8 = '1'\n" + text, encoding='utf-8-sig')
             (workspace / (name + '.cmd')).write_bytes(('@echo off\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0' + name + '.ps1"\r\nif errorlevel 1 pause\r\n').encode('ascii'))
 
 

@@ -22,7 +22,7 @@ Double-click **Install.command**. If macOS blocks an unsigned downloaded script,
 bash Install.command
 ```
 
-Apple's Command Line Tools provide Git, Python and Swift. If missing, the launcher starts their system installer; finish its dialog, then run this installer again. Python must be 3.9 or newer. The bridge is built locally and installed over an existing writable `/Applications/Sim Controller Bridge.app`, or into `~/Applications` otherwise. An installed copy being replaced is closed first. Open it afterward and grant Accessibility and Input Monitoring if prompted; controllers themselves need neither permission.
+Apple's Command Line Tools provide Git, Python and Swift. If missing, the launcher starts their system installer; finish its dialog, then run this installer again. Python must be 3.9 or newer. The bridge is built locally and installed over an existing writable `/Applications/Sim Controller Bridge.app`, or into `~/Applications` otherwise. An identical installed build is retained without interrupting it. A changed installed copy being replaced is closed first; normal installation resets only this app’s privacy entries so the updated signature can request permissions again. Custom `--applications-dir` test installs leave global privacy settings untouched. Open it afterward and grant Accessibility and Input Monitoring if prompted; controllers themselves need neither permission.
 
 ### Windows
 
