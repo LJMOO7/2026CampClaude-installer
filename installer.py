@@ -12,6 +12,7 @@ import re
 import shlex
 import shutil
 import signal
+import ssl
 import stat
 import subprocess
 import sys
@@ -127,6 +128,16 @@ def digest(path):
     return value.hexdigest()
 
 
+def http_open(request, timeout=30):
+    context = ssl.create_default_context()
+    # Python.org macOS installs may not have run Install Certificates.command.
+    # Add Apple's root bundle while keeping certificate and hostname checks enabled.
+    roots = Path('/etc/ssl/cert.pem')
+    if sys.platform == 'darwin' and roots.is_file():
+        context.load_verify_locations(cafile=str(roots))
+    return urllib.request.urlopen(request, timeout=timeout, context=context)
+
+
 def download(url, target, expected=None):
     target.parent.mkdir(parents=True, exist_ok=True)
     if expected and target.is_file() and digest(target) == expected.lower():
@@ -135,7 +146,7 @@ def download(url, target, expected=None):
     try:
         print(f'Downloading {target.name}...', flush=True)
         request = urllib.request.Request(url, headers={'User-Agent': '2026CampClaude-installer'})
-        with urllib.request.urlopen(request, timeout=30) as response, temporary.open('wb') as output:
+        with http_open(request) as response, temporary.open('wb') as output:
             shutil.copyfileobj(response, output)
         if expected and digest(temporary) != expected.lower():
             raise InstallError(f'Checksum verification failed for {target.name}; it was not installed.')
@@ -219,7 +230,7 @@ def find_java(state, requested=None, allow_download=True):
     if system == 'windows':
         architecture = 'x64'  # Match WPILib's desktop JNI and the Windows bridge.
     url = f'https://api.adoptium.net/v3/assets/latest/17/hotspot?architecture={architecture}&image_type=jdk&os={system}&vendor=eclipse'
-    with urllib.request.urlopen(url, timeout=30) as response:
+    with http_open(url) as response:
         assets = json.load(response)
     if not assets:
         raise InstallError('No compatible Java 17 download found. Install WPILib 2026 and rerun.')

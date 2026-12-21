@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import os
+import ssl
 from pathlib import Path
 import subprocess
 import tarfile
@@ -152,6 +153,14 @@ class SafetyAndLauncherTests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), b'old file')
         self.assertFalse(target.with_name('jdk.zip.part').exists())
 
+    def test_downloads_keep_tls_verification_enabled(self):
+        with patch('urllib.request.urlopen', return_value=io.BytesIO(b'ok')) as network:
+            with installer.http_open('https://example.invalid') as response:
+                self.assertEqual(response.read(), b'ok')
+        context = network.call_args.kwargs['context']
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+
     def test_verified_download_is_reused_without_network(self):
         target = self.root / 'jdk.zip'
         target.write_bytes(b'verified')
@@ -189,7 +198,7 @@ class SafetyAndLauncherTests(unittest.TestCase):
         with patch('sys.platform', 'win32'), patch('shutil.which', return_value=None), \
              patch('installer.java17', side_effect=is_downloaded_java), \
              patch('installer.download', side_effect=supply_download), \
-             patch('urllib.request.urlopen', return_value=io.BytesIO(json.dumps(metadata).encode())):
+             patch('installer.http_open', return_value=io.BytesIO(json.dumps(metadata).encode())):
             home = installer.find_java(state)
         self.assertEqual(home, state / 'jdk/jdk-17')
         self.assertTrue((home / 'release').is_file())
