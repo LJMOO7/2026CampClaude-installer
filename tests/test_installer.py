@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
+import urllib.error
 
 import installer
 
@@ -180,13 +181,26 @@ class SafetyAndLauncherTests(unittest.TestCase):
             with self.assertRaisesRegex(installer.InstallError, 'Java 17'):
                 installer.find_java(self.root, requested=home)
 
+    def test_official_github_jdk_fallback_when_vendor_api_is_blocked(self):
+        name = 'OpenJDK17U-jdk_x64_windows_hotspot_17.0.17_10.zip'
+        checksum = 'a' * 64
+        release = {'assets': [
+            {'name': name, 'browser_download_url': 'https://github.com/vendor/jdk.zip'},
+            {'name': name + '.sha256.txt', 'browser_download_url': 'https://github.com/vendor/jdk.sha256.txt'},
+        ]}
+        blocked = urllib.error.HTTPError('https://api.adoptium.net', 403, 'Forbidden', {}, None)
+        with patch('installer.http_open', side_effect=[blocked, io.BytesIO(json.dumps(release).encode()), io.BytesIO(checksum.encode())]):
+            package = installer.jdk_package('windows', 'x64')
+        self.assertEqual(package['name'], name)
+        self.assertEqual(package['checksum'], checksum)
+
     def test_portable_jdk_is_extracted_and_selected_when_no_java17_exists(self):
         state = self.root / 'state'
         state.mkdir()
         package = self.root / 'fixture.zip'
         with zipfile.ZipFile(package, 'w') as output:
             output.writestr('jdk-17/release', 'JAVA_VERSION="17.0.17"')
-        metadata = [{'binary': {'package': {'name': 'jdk.zip', 'link': 'https://example.invalid/jdk.zip', 'checksum': 'fixture'}}}]
+        metadata = [{'binary': {'package': {'name': 'jdk.zip', 'link': 'https://example.invalid/jdk.zip', 'checksum': '0' * 64}}}]
 
         def supply_download(_url, target, _checksum):
             target.parent.mkdir(parents=True, exist_ok=True)

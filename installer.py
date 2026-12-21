@@ -20,6 +20,7 @@ import tarfile
 import tempfile
 import time
 import urllib.request
+import urllib.error
 import zipfile
 
 OWNER = 'LJMOO7'
@@ -135,6 +136,8 @@ def http_open(request, timeout=30):
     roots = Path('/etc/ssl/cert.pem')
     if sys.platform == 'darwin' and roots.is_file():
         context.load_verify_locations(cafile=str(roots))
+    if isinstance(request, str):
+        request = urllib.request.Request(request, headers={'User-Agent': '2026CampClaude-installer/1.0'})
     return urllib.request.urlopen(request, timeout=timeout, context=context)
 
 
@@ -198,6 +201,33 @@ def java17(home):
         return False
 
 
+def jdk_package(system, architecture):
+    url = f'https://api.adoptium.net/v3/assets/latest/17/hotspot?architecture={architecture}&image_type=jdk&os={system}&vendor=eclipse'
+    try:
+        with http_open(url) as response:
+            assets = json.load(response)
+        package = assets[0]['binary']['package']
+        if not re.fullmatch(r'[0-9a-fA-F]{64}', package['checksum']):
+            raise ValueError('Invalid JDK checksum metadata')
+        return package
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        print('JDK API unavailable; trying Adoptium’s official GitHub release...', flush=True)
+    with http_open('https://api.github.com/repos/adoptium/temurin17-binaries/releases/latest') as response:
+        release = json.load(response)
+    suffix = '.zip' if system == 'windows' else '.tar.gz'
+    prefix = f'OpenJDK17U-jdk_{architecture}_{system}_hotspot_'
+    assets = {asset['name']: asset['browser_download_url'] for asset in release['assets']}
+    names = [name for name in assets if name.startswith(prefix) and name.endswith(suffix)]
+    if len(names) != 1 or names[0] + '.sha256.txt' not in assets:
+        raise InstallError('No compatible official Java 17 archive found. Install WPILib 2026 and rerun.')
+    name = names[0]
+    with http_open(assets[name + '.sha256.txt']) as response:
+        checksum = response.read().decode('ascii').strip().split()[0]
+    if not re.fullmatch(r'[0-9a-fA-F]{64}', checksum):
+        raise InstallError('Official JDK checksum metadata is invalid; no JDK was installed.')
+    return {'name': name, 'link': assets[name], 'checksum': checksum}
+
+
 def find_java(state, requested=None, allow_download=True):
     candidates = [requested] if requested else []
     if not requested:
@@ -229,12 +259,7 @@ def find_java(state, requested=None, allow_download=True):
     architecture = 'aarch64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x64'
     if system == 'windows':
         architecture = 'x64'  # Match WPILib's desktop JNI and the Windows bridge.
-    url = f'https://api.adoptium.net/v3/assets/latest/17/hotspot?architecture={architecture}&image_type=jdk&os={system}&vendor=eclipse'
-    with http_open(url) as response:
-        assets = json.load(response)
-    if not assets:
-        raise InstallError('No compatible Java 17 download found. Install WPILib 2026 and rerun.')
-    package = assets[0]['binary']['package']
+    package = jdk_package(system, architecture)
     archive = state / 'downloads' / Path(package['name']).name
     download(package['link'], archive, package['checksum'])
     stage = Path(tempfile.mkdtemp(prefix='jdk-stage-', dir=state))

@@ -44,6 +44,13 @@ try {
         $python = Find-Python
         if (!$python) { throw 'Python installed. Open a new terminal, then rerun.' }
     }
+    if (($args -notcontains '--sync-only') -and ($args -notcontains '--help') -and
+        !(Test-Path -LiteralPath (Join-Path $env:WINDIR 'System32/vcruntime140_1.dll'))) {
+        Require-Winget
+        Write-Host 'Installing the Microsoft Visual C++ runtime used by native simulator/bridge libraries...'
+        & winget install --exact --id 'Microsoft.VCRedist.2015+.x64' --source winget --accept-source-agreements --accept-package-agreements
+        if ($LASTEXITCODE) { throw 'Visual C++ runtime installation failed. Install the current Microsoft x64 Visual C++ Redistributable, then rerun.' }
+    }
     $prefix = $python.Prefix
     & $python.Exe @prefix (Join-Path $PSScriptRoot 'installer.py') @args
     exit $LASTEXITCODE

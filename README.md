@@ -26,7 +26,7 @@ Apple's Command Line Tools provide Git, Python and Swift. If missing, the launch
 
 ### Windows
 
-Double-click **Install.cmd**. It uses the Windows-provided PowerShell 5.1. If Git or Python is missing, it installs them through Microsoft's `winget` (App Installer). Git setup may show the standard administrator prompt. If winget is unavailable, install [Git for Windows](https://git-scm.com/download/win) and [Python 3.9+](https://www.python.org/downloads/windows/) yourself, then rerun.
+Double-click **Install.cmd**. It uses the Windows-provided PowerShell 5.1. If Git, Python or the native Visual C++ runtime is missing, it installs them through Microsoft's `winget` (App Installer). Git or Visual C++ runtime setup may show the standard administrator prompt. If winget is unavailable, install [Git for Windows](https://git-scm.com/download/win) and [Python 3.9+](https://www.python.org/downloads/windows/) yourself, then rerun.
 
 The bridge is compiled natively with a checksum-verified Roslyn compiler and .NET Framework reference assemblies. **No Mac, Mono, Visual Studio or .NET SDK is required.** Windows must have .NET Framework 4.8 installed (standard on supported Windows 10/11 installations). The executable and its SDL2/ViGEm client DLLs are installed together under `%LOCALAPPDATA%\Programs\Sim Controller Bridge`. A running copy at that location is closed before replacement. The optional ViGEmBus driver is only needed for the real Driver Station; this installer does not install kernel drivers.
 
