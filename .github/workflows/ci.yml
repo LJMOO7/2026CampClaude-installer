@@ -53,6 +53,10 @@ jobs:
       - name: Uninstall with the Windows launcher
         if: runner.os == 'Windows'
         shell: cmd
-        run: (echo y& echo y& echo y) | "${{ runner.temp }}\Full Install\Uninstall-2026CampClaude.cmd"
+        # Answers come from a file: cmd can't pipe into a batch file whose path has spaces.
+        run: |
+          dir "${{ runner.temp }}\Full Install\Uninstall-2026CampClaude.cmd" || exit /b 1
+          (echo y& echo y& echo y)> "${{ runner.temp }}\answers.txt"
+          call "${{ runner.temp }}\Full Install\Uninstall-2026CampClaude.cmd" < "${{ runner.temp }}\answers.txt"
       - name: Check that nothing is left
         run: python -c "import pathlib, sys; left = [str(p) for a in sys.argv[1:] if pathlib.Path(a).exists() for p in pathlib.Path(a).iterdir()]; assert not left, left" "${{ runner.temp }}/Full Install" "${{ runner.temp }}/Full Install Apps"
