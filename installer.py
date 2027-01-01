@@ -433,9 +433,10 @@ def launchers(workspace, java, bridge=None):
         for name, text in files.items():
             (workspace / (name + '.ps1')).write_text("$ErrorActionPreference = 'Stop'\n$env:PYTHONUTF8 = '1'\n" + text, encoding='utf-8-sig')
             (workspace / (name + '.cmd')).write_bytes(('@echo off\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0' + name + '.ps1"\r\nif errorlevel 1 pause\r\n').encode('ascii'))
-        # This one deletes itself. cmd reads a bracketed block in one go, so it can still finish.
+        # This one deletes itself. cmd reads a bracketed block in one go, so it can still finish. It ends with
+        # 'exit', which closes the window: after 'exit /b', cmd looks for the deleted file and reports an error.
         name = 'Uninstall-2026CampClaude'
-        (workspace / (name + '.cmd')).write_bytes(('@echo off\r\n(\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0' + name + '.ps1"\r\npause\r\nexit /b\r\n)\r\n').encode('ascii'))
+        (workspace / (name + '.cmd')).write_bytes(('@echo off\r\n(\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0' + name + '.ps1"\r\npause\r\nexit\r\n)\r\n').encode('ascii'))
 
 
 def main(argv=None):
