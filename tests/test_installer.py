@@ -258,7 +258,8 @@ class SafetyAndLauncherTests(unittest.TestCase):
 
     def test_install_builds_without_running_the_tests(self):
         with patch('installer.synchronize'), patch('installer.find_java', return_value=self.root / 'jdk'), \
-             patch('installer.launchers'), patch('installer.run') as run, patch('sys.platform', 'darwin'):
+             patch('installer.launchers'), patch('installer.run') as run, patch('sys.platform', 'darwin'), \
+             patch('shutil.which', return_value='git'):  # on Windows, pretending to be a Mac hides git.exe
             installer.main(['--workspace', str(self.root), '--skip-bridge'])
         arguments = [str(value) for value in run.call_args.args[0]]
         self.assertIn('assemble', arguments)
@@ -268,7 +269,8 @@ class SafetyAndLauncherTests(unittest.TestCase):
     def test_skipping_the_bridge_keeps_the_record_of_the_installed_one(self):
         installer.update_record(self.root, bridge='/somewhere/Bridge', cloned=['field-pather'])
         with patch('installer.synchronize'), patch('installer.find_java', return_value=self.root / 'jdk'), \
-             patch('installer.launchers'), patch('installer.run'), patch('sys.platform', 'darwin'):
+             patch('installer.launchers'), patch('installer.run'), patch('sys.platform', 'darwin'), \
+             patch('shutil.which', return_value='git'):  # on Windows, pretending to be a Mac hides git.exe
             installer.main(['--workspace', str(self.root), '--skip-bridge'])
         self.assertEqual(installer.read_record(self.root)['bridge'], '/somewhere/Bridge')
         self.assertEqual(installer.read_record(self.root)['cloned'], ['field-pather'])
