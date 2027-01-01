@@ -275,6 +275,12 @@ class SafetyAndLauncherTests(unittest.TestCase):
         self.assertEqual(installer.read_record(self.root)['bridge'], '/somewhere/Bridge')
         self.assertEqual(installer.read_record(self.root)['cloned'], ['field-pather'])
 
+    def test_windows_powershell_does_not_get_the_module_path_of_powershell_7(self):
+        with patch.dict(os.environ, {'PSModulePath': 'C:/Program Files/PowerShell/7/Modules', 'KEPT': 'yes'}):
+            environment = installer.windows_powershell_environment(EXTRA='1')
+        self.assertNotIn('PSMODULEPATH', [key.upper() for key in environment])
+        self.assertEqual((environment['KEPT'], environment['EXTRA']), ('yes', '1'))
+
     def test_sync_only_never_installs_a_jdk_or_bridge(self):
         with patch('installer.synchronize', return_value={}), patch('installer.find_java') as java, patch('installer.install_bridge') as bridge:
             self.assertEqual(installer.main(['--workspace', str(self.root), '--sync-only']), 0)

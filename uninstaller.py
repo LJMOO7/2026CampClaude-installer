@@ -13,7 +13,8 @@ import subprocess
 import sys
 import time
 
-from installer import InstallError, REPOSITORIES, STATE, git, origin_matches, read_record, say
+from installer import InstallError, REPOSITORIES, STATE, git, origin_matches, read_record, say, \
+    windows_powershell_environment
 
 LAUNCHERS = ('Start-Simulator', 'Start-Scenario-Report', 'Open-Team-Guide', 'Open-Controller-Bridge',
              'Uninstall-2026CampClaude')
@@ -109,7 +110,7 @@ def stop_programs(folder):
                   '[StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Process -Id $_.Id -Force; '
                   '[void]$_.WaitForExit(5000) }')
         subprocess.run(['powershell.exe', '-NoProfile', '-Command', script], timeout=60,
-                       env=dict(os.environ, UNINSTALL_FOLDER=str(folder) + os.sep))
+                       env=windows_powershell_environment(UNINSTALL_FOLDER=str(folder) + os.sep))
         return
     for process in running_programs(folder):
         try:

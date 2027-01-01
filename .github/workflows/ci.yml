@@ -44,8 +44,10 @@ jobs:
           if (!(Test-Path -LiteralPath "${{ runner.temp }}/Installed Bridge/SDL2.dll")) { throw 'SDL2 is missing' }
           if (!(Test-Path -LiteralPath "${{ runner.temp }}/Installed Bridge/Nefarius.ViGEm.Client.dll")) { throw 'ViGEm client is missing' }
       - name: Full install without running the robot tests
+        run: python installer.py --workspace "${{ runner.temp }}/Full Install" --applications-dir "${{ runner.temp }}/Full Install Apps"
+      # Its own step: PowerShell only reports the last command, so a failed install would pass.
+      - name: Check that the robot was built and its tests were not run
         run: |
-          python installer.py --workspace "${{ runner.temp }}/Full Install" --applications-dir "${{ runner.temp }}/Full Install Apps"
           python -c "import pathlib, sys; robot = pathlib.Path(sys.argv[1]); assert list(robot.glob('build/libs/*.jar')), 'not built'; assert not (robot / 'build/test-results').exists(), 'tests ran'" "${{ runner.temp }}/Full Install/2026CampClaude"
       - name: Uninstall with the macOS launcher
         if: runner.os == 'macOS'
@@ -53,7 +55,6 @@ jobs:
       - name: Uninstall with the Windows launcher
         if: runner.os == 'Windows'
         shell: cmd
-        # Answers come from a file: cmd can't pipe into a batch file whose path has spaces.
         run: |
           dir "${{ runner.temp }}\Full Install\Uninstall-2026CampClaude.cmd" || exit /b 1
           (echo y& echo y& echo y)> "${{ runner.temp }}\answers.txt"

@@ -66,6 +66,11 @@ def git(path, *arguments):
     return run(['git', '-c', 'core.quotePath=false', '-C', path, *arguments], env=env, capture=True, timeout=180)
 
 
+def windows_powershell_environment(**extra):
+    """PowerShell 7 passes on its own module path, and Windows PowerShell then can't find commands like Get-FileHash."""
+    return {**{key: value for key, value in os.environ.items() if key.upper() != 'PSMODULEPATH'}, **extra}
+
+
 def read_record(workspace):
     """What earlier runs installed here; the uninstaller works from this."""
     try:
@@ -388,7 +393,8 @@ def install_bridge(workspace, state, applications=None):
         return destination
     destination = Path(applications).expanduser().resolve() if applications else Path(os.environ['LOCALAPPDATA']) / 'Programs/Sim Controller Bridge'
     run(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', HERE / 'windows-bridge.ps1',
-         '-SourceRoot', bridge, '-Destination', destination, '-Cache', state / 'downloads'], timeout=600)
+         '-SourceRoot', bridge, '-Destination', destination, '-Cache', state / 'downloads'],
+        env=windows_powershell_environment(), timeout=600)
     return destination / 'SimControllerBridge.exe'
 
 
