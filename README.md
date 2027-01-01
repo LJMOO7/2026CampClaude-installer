@@ -35,7 +35,7 @@ The bridge is compiled natively with a checksum-verified Roslyn compiler and .NE
 1. Existing checkouts are checked for the correct origin, `main` branch and local work. Dirty, diverged or unpublished work stops installation with an explanation. Nothing is reset, stashed or force-merged.
 2. Missing checkouts are cloned; existing checkouts fast-forward to current `origin/main`.
 3. Java 17 is selected from WPILib, `JAVA_HOME`, or another detected installation. If unavailable, an official [Adoptium](https://adoptium.net/installation/ci-scripts/) JDK 17 is downloaded with checksum verification into the workspace. Global Java settings are unchanged.
-4. The robot is built and tested. Its **pinned compatible Field Pather version** is downloaded into the deploy folder; the separate Field Pather source checkout still has its newest `main`. Deliberately marked local page overrides are retained by the robot's fetch task.
+4. The robot is built, and what the simulator needs is downloaded. The robot's tests are not run; to run them, use `./gradlew test` (Mac) or `gradlew.bat test` (Windows) in the robot folder. The Field Pather page is part of the robot repo; the separate Field Pather checkout is its source.
 5. The platform's bridge is built and installed, and convenient launchers are written beside the repositories.
 
 Default workspace: `~/Github` on either OS. Generated installer/JDK downloads and the installed commit record live under `.2026campclaude/` there. No robot is deployed or automatically enabled, and no simulator or controller bridge is automatically started. An error stops the process; completed steps remain available for a safe rerun.
@@ -48,10 +48,30 @@ In the workspace, double-click the `.command` (Mac) or `.cmd` (Windows) launcher
 - **Open-Controller-Bridge** — opens the installed bridge. The bridge enables Teleop when it connects; keep sticks centered and disable while setting up.
 - **Start-Scenario-Report** — serves the report at http://localhost:8765/.
 - **Open-Team-Guide** — opens the local documentation.
+- **Uninstall-2026CampClaude** — removes everything the installer added (see below).
 
 Field Pather: http://localhost:5800/pather.html. Physical RB starts/skips points; RT is hub aim. These services run only while their programs/terminal windows are open; nothing is added to login startup.
 
 To update later, obtain the newest installer, quit the bridge if you want to avoid interruption during its replacement, and run it again. Existing installed settings stay in their normal app support/AppData locations.
+
+## Uninstall
+
+Close VS Code, the simulator and the bridge, then double-click **Uninstall-2026CampClaude** in the workspace, or **Uninstall.command** (Mac) / **Uninstall.cmd** (Windows) in the extracted installer folder. It lists what it will remove and asks before it starts.
+
+Removed:
+
+- the project folders the installer downloaded
+- the controller bridge, plus its saved settings if you say yes to that question
+- the launchers, the installer's downloads, and Java if the installer downloaded it
+
+Kept:
+
+- any project folder with work that is not on GitHub: uncommitted or untracked files, stashes, or commits on any branch that were not pushed
+- logs and other local files Git ignores, which are moved to `2026CampClaude-saved-files-<date>` in the workspace; build output is deleted
+- project folders that were there before the installer, unless you say yes to a separate question. Version 1.0.0 did not record which folders it downloaded, so its folders get this question too.
+- Git, Python, the Visual C++ runtime, WPILib and Gradle's shared cache, because other programs may use them
+
+From the extracted installer folder, `python3 uninstaller.py --dry-run` shows the list and removes nothing. `--workspace` selects another workspace, and `--yes` skips the questions and keeps anything they would have asked about.
 
 ## Options
 
@@ -64,7 +84,7 @@ python3 installer.py --skip-bridge --skip-build
 python3 installer.py --java-home "/path/to/jdk17" --no-jdk-download
 ```
 
-On Windows use `python` or `py -3` in place of `python3`, or pass the same arguments to `Install.ps1`. `--sync-only` only fetches/updates source and does not require Swift or Java. `--skip-bridge` leaves an existing bridge untouched. `--skip-build` skips Java compilation/tests but still fetches the page. `--applications-dir` overrides the bridge installation folder (a parent Applications folder on Mac, the actual app folder on Windows).
+On Windows use `python` or `py -3` in place of `python3`, or pass the same arguments to `Install.ps1`. `--sync-only` only fetches/updates source and does not require Swift or Java. `--skip-bridge` leaves an existing bridge untouched. `--skip-build` skips Java compilation. `--applications-dir` overrides the bridge installation folder (a parent Applications folder on Mac, the actual app folder on Windows).
 
 ## Verification
 
@@ -72,4 +92,4 @@ On Windows use `python` or `py -3` in place of `python3`, or pass the same argum
 python3 -m unittest discover -s tests -v
 ```
 
-CI runs the safety tests and real repository synchronization on both macOS and Windows. It also builds the macOS app without installing it and compiles/installs the Windows app into a temporary test directory. Hardware controllers and macOS privacy permission dialogs require a local check.
+CI runs the safety tests and real repository synchronization on both macOS and Windows. It also builds the macOS app without installing it and compiles/installs the Windows app into a temporary test directory. A full install and uninstall then runs in a temporary workspace on both. Hardware controllers and macOS privacy permission dialogs require a local check.

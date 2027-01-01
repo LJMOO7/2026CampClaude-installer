@@ -251,9 +251,27 @@ class SafetyAndLauncherTests(unittest.TestCase):
         workspace.mkdir()
         with patch('sys.platform', 'darwin'):
             installer.launchers(workspace, workspace / 'jdk')
+        self.assertTrue((workspace / 'Uninstall-2026CampClaude.command').is_file())
         for path in workspace.glob('*.command'):
             command('bash', '-n', path)
             self.assertTrue(os.access(path, os.X_OK))
+
+    def test_install_builds_without_running_the_tests(self):
+        with patch('installer.synchronize'), patch('installer.find_java', return_value=self.root / 'jdk'), \
+             patch('installer.launchers'), patch('installer.run') as run, patch('sys.platform', 'darwin'):
+            installer.main(['--workspace', str(self.root), '--skip-bridge'])
+        arguments = [str(value) for value in run.call_args.args[0]]
+        self.assertIn('assemble', arguments)
+        self.assertIn('simulateExternalJavaRelease', arguments)
+        self.assertFalse({'build', 'check', 'test'} & set(arguments))
+
+    def test_skipping_the_bridge_keeps_the_record_of_the_installed_one(self):
+        installer.update_record(self.root, bridge='/somewhere/Bridge', cloned=['field-pather'])
+        with patch('installer.synchronize'), patch('installer.find_java', return_value=self.root / 'jdk'), \
+             patch('installer.launchers'), patch('installer.run'), patch('sys.platform', 'darwin'):
+            installer.main(['--workspace', str(self.root), '--skip-bridge'])
+        self.assertEqual(installer.read_record(self.root)['bridge'], '/somewhere/Bridge')
+        self.assertEqual(installer.read_record(self.root)['cloned'], ['field-pather'])
 
     def test_sync_only_never_installs_a_jdk_or_bridge(self):
         with patch('installer.synchronize', return_value={}), patch('installer.find_java') as java, patch('installer.install_bridge') as bridge:

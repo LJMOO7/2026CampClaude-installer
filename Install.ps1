@@ -30,6 +30,15 @@ function Find-Python {
     return $null
 }
 try {
+    if ($args -contains '--uninstall') {
+        # Uninstalling must not install Git, Python or anything else first.
+        $python = Find-Python
+        if (!$python) { throw 'Python 3.9+ is needed to uninstall.' }
+        $prefix = $python.Prefix
+        $rest = @($args | Where-Object { $_ -ne '--uninstall' })
+        & $python.Exe @prefix (Join-Path $PSScriptRoot 'uninstaller.py') @rest
+        exit $LASTEXITCODE
+    }
     if (!(Get-Command git -ErrorAction SilentlyContinue)) {
         Require-Winget
         & winget install --exact --id Git.Git --source winget --accept-source-agreements --accept-package-agreements

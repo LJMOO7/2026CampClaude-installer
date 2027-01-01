@@ -27,11 +27,14 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           bash -n Install.command
+          bash -n Uninstall.command
           bash "${{ runner.temp }}/FRC Installer Smoke/sim-controller-bridge/macos/build-app.sh" --no-install
       - name: Check Windows bootstrap
         if: runner.os == 'Windows'
         shell: powershell
-        run: ./Install.ps1 --help
+        run: |
+          ./Install.ps1 --help
+          ./Install.ps1 --uninstall --help
       - name: Build and install Windows bridge natively
         if: runner.os == 'Windows'
         shell: powershell
@@ -40,3 +43,16 @@ jobs:
           if (!(Test-Path -LiteralPath "${{ runner.temp }}/Installed Bridge/SimControllerBridge.exe")) { throw 'Bridge exe is missing' }
           if (!(Test-Path -LiteralPath "${{ runner.temp }}/Installed Bridge/SDL2.dll")) { throw 'SDL2 is missing' }
           if (!(Test-Path -LiteralPath "${{ runner.temp }}/Installed Bridge/Nefarius.ViGEm.Client.dll")) { throw 'ViGEm client is missing' }
+      - name: Full install without running the robot tests
+        run: |
+          python installer.py --workspace "${{ runner.temp }}/Full Install" --applications-dir "${{ runner.temp }}/Full Install Apps"
+          python -c "import pathlib, sys; robot = pathlib.Path(sys.argv[1]); assert list(robot.glob('build/libs/*.jar')), 'not built'; assert not (robot / 'build/test-results').exists(), 'tests ran'" "${{ runner.temp }}/Full Install/2026CampClaude"
+      - name: Uninstall with the macOS launcher
+        if: runner.os == 'macOS'
+        run: yes | "${{ runner.temp }}/Full Install/Uninstall-2026CampClaude.command"
+      - name: Uninstall with the Windows launcher
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: (echo y& echo y& echo y) | "${{ runner.temp }}\Full Install\Uninstall-2026CampClaude.cmd"
+      - name: Check that nothing is left
+        run: python -c "import pathlib, sys; left = [str(p) for a in sys.argv[1:] if pathlib.Path(a).exists() for p in pathlib.Path(a).iterdir()]; assert not left, left" "${{ runner.temp }}/Full Install" "${{ runner.temp }}/Full Install Apps"

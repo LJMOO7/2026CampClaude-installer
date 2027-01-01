@@ -27,6 +27,7 @@ OWNER = 'LJMOO7'
 REPOSITORIES = ('2026CampClaude', 'field-pather', 'sim-controller-bridge',
                 'robot-sim-tools', '1208-robot-documentation')
 HERE = Path(__file__).resolve().parent
+STATE = '.2026campclaude'  # the installer's own folder in the workspace
 
 
 class InstallError(RuntimeError):
@@ -63,6 +64,23 @@ def run(command, cwd=None, env=None, capture=False, timeout=600):
 def git(path, *arguments):
     env = dict(os.environ, GIT_TERMINAL_PROMPT='0')
     return run(['git', '-c', 'core.quotePath=false', '-C', path, *arguments], env=env, capture=True, timeout=180)
+
+
+def read_record(workspace):
+    """What earlier runs installed here; the uninstaller works from this."""
+    try:
+        record = json.loads((workspace / STATE / 'installed.json').read_text(encoding='utf-8'))
+    except (FileNotFoundError, ValueError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def update_record(workspace, **changes):
+    state = workspace / STATE
+    state.mkdir(exist_ok=True)
+    temporary = state / 'installed.json.part'
+    temporary.write_text(json.dumps({**read_record(workspace), **changes}, indent=2) + '\n', encoding='utf-8')
+    temporary.replace(state / 'installed.json')
 
 
 def origin_matches(url, name):
@@ -110,6 +128,8 @@ def synchronize(workspace):
             try:
                 run(['git', 'clone', '--branch', 'main', '--single-branch', url, stage], timeout=180)
                 stage.rename(destination)
+                # Recorded at once, so a folder that was already here is never mistaken for ours.
+                update_record(workspace, cloned=sorted({name, *read_record(workspace).get('cloned', [])}))
             finally:
                 if stage.exists():
                     shutil.rmtree(stage)
@@ -128,6 +148,7 @@ def synchronize(workspace):
         git(destination, 'merge', '--ff-only', 'origin/main')
         revisions[name] = git(destination, 'rev-parse', 'HEAD')
         say(f'{name}: {revisions[name][:12]}')
+    update_record(workspace, repositories=revisions)
     return revisions
 
 
@@ -375,11 +396,17 @@ def launchers(workspace, java, bridge=None):
     robot = workspace / '2026CampClaude'
     tools = workspace / 'robot-sim-tools'
     guide = workspace / '1208-robot-documentation/index.html'
+    # A copy, so uninstalling still works after the downloaded installer folder is gone.
+    uninstaller = workspace / STATE / 'uninstaller/uninstaller.py'
+    uninstaller.parent.mkdir(parents=True, exist_ok=True)
+    for name in ('installer.py', 'uninstaller.py'):
+        shutil.copyfile(HERE / name, uninstaller.with_name(name))
     if sys.platform == 'darwin':
         files = {
             'Start-Simulator.command': f'export JAVA_HOME={shlex.quote(str(java))}\ncd {shlex.quote(str(robot))}\nexec ./gradlew simulateJava\n',
             'Start-Scenario-Report.command': f'exec {shlex.quote(sys.executable)} {shlex.quote(str(tools / "scenario-report/serve.py"))} {shlex.quote(str(robot))}\n',
             'Open-Team-Guide.command': f'exec open {shlex.quote(str(guide))}\n',
+            'Uninstall-2026CampClaude.command': f'PYTHON={shlex.quote(sys.executable)}\n[ -x "$PYTHON" ] || PYTHON=python3\nexec "$PYTHON" {shlex.quote(str(uninstaller))} --workspace {shlex.quote(str(workspace))}\n',
         }
         if bridge:
             files['Open-Controller-Bridge.command'] = f'exec open {shlex.quote(str(bridge))}\n'
@@ -393,12 +420,16 @@ def launchers(workspace, java, bridge=None):
             'Start-Simulator': f'$env:JAVA_HOME = {quote(java)}\nSet-Location -LiteralPath {quote(robot)}\n& {quote(java / "bin/java.exe")} -Xmx64m -Xms64m -classpath {quote(robot / "gradle/wrapper/gradle-wrapper.jar")} org.gradle.wrapper.GradleWrapperMain simulateJava\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\n',
             'Start-Scenario-Report': f'& {quote(sys.executable)} {quote(tools / "scenario-report/serve.py")} {quote(robot)}\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\n',
             'Open-Team-Guide': f'Start-Process {quote(guide)}\n',
+            'Uninstall-2026CampClaude': f'$python = {quote(sys.executable)}\nif (!(Test-Path -LiteralPath $python)) {{ $python = "python" }}\n& $python {quote(uninstaller)} --workspace {quote(workspace)}\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\n',
         }
         if bridge:
             files['Open-Controller-Bridge'] = f'Start-Process {quote(bridge)}\n'
         for name, text in files.items():
             (workspace / (name + '.ps1')).write_text("$ErrorActionPreference = 'Stop'\n$env:PYTHONUTF8 = '1'\n" + text, encoding='utf-8-sig')
             (workspace / (name + '.cmd')).write_bytes(('@echo off\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0' + name + '.ps1"\r\nif errorlevel 1 pause\r\n').encode('ascii'))
+        # This one deletes itself. cmd reads a bracketed block in one go, so it can still finish.
+        name = 'Uninstall-2026CampClaude'
+        (workspace / (name + '.cmd')).write_bytes(('@echo off\r\n(\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0' + name + '.ps1"\r\npause\r\nexit /b\r\n)\r\n').encode('ascii'))
 
 
 def main(argv=None):
@@ -406,7 +437,7 @@ def main(argv=None):
     parser.add_argument('--workspace', type=Path, default=Path.home() / 'Github')
     parser.add_argument('--sync-only', action='store_true', help='Fetch/update repositories without building/installing apps.')
     parser.add_argument('--skip-bridge', action='store_true', help='Keep the existing bridge installation.')
-    parser.add_argument('--skip-build', action='store_true', help='Fetch page assets but skip the Java build/tests.')
+    parser.add_argument('--skip-build', action='store_true', help='Skip the Java build.')
     parser.add_argument('--java-home', type=Path)
     parser.add_argument('--no-jdk-download', action='store_true')
     parser.add_argument('--applications-dir', type=Path, help='Override the bridge installation directory.')
@@ -416,11 +447,11 @@ def main(argv=None):
     if not options.sync_only and sys.platform not in ('darwin', 'win32'):
         raise InstallError('Full installation supports macOS and Windows; --sync-only is also available elsewhere.')
     workspace = options.workspace.expanduser().resolve()
-    revisions = synchronize(workspace)
+    synchronize(workspace)
     if options.sync_only:
         say('Repositories are current. No apps were built or installed.')
         return 0
-    state = workspace / '.2026campclaude'
+    state = workspace / STATE
     state.mkdir(exist_ok=True)
     java = find_java(state, options.java_home, not options.no_jdk_download)
     say(f'Using Java 17: {java}')
@@ -431,14 +462,19 @@ def main(argv=None):
     command = [java / 'bin' / ('java.exe' if os.name == 'nt' else 'java'),
                '-Xmx64m', '-Xms64m', '-classpath', robot / 'gradle/wrapper/gradle-wrapper.jar',
                'org.gradle.wrapper.GradleWrapperMain']
-    run(command + ([] if options.skip_build else ['build']) + ['fetchFieldPather', '--console=plain'], cwd=robot, env=env, timeout=1200)
+    # Not 'build', which also runs the whole test suite. simulateExternalJavaRelease starts nothing: it
+    # downloads and unpacks what the simulator needs, so its first start works without internet.
+    tasks = [] if options.skip_build else ['assemble', 'simulateExternalJavaRelease']
+    run(command + tasks + ['fetchFieldPather', '--console=plain'], cwd=robot, env=env, timeout=1200)
     bridge = None if options.skip_bridge else install_bridge(workspace, state, options.applications_dir)
+    if bridge:
+        update_record(workspace, bridge=str(bridge))
     launchers(workspace, java, bridge)
-    (state / 'installed.json').write_text(json.dumps({'repositories': revisions, 'java_home': str(java),
-                                                    'bridge': str(bridge) if bridge else None}, indent=2) + '\n')
+    update_record(workspace, java_home=str(java))
     say(f'\nInstalled in {workspace}. Use Start-Simulator and then Open-Controller-Bridge.')
     say('In the simulator GUI select DS > Turn off DS; then enable from the bridge when ready.')
     say('Field Pather: http://localhost:5800/pather.html | Reports: http://localhost:8765/ (start its launcher).')
+    say('To remove all of this later, use Uninstall-2026CampClaude in the same folder.')
     return 0
 
 
